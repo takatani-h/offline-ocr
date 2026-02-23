@@ -29,7 +29,6 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; b
 .toolbar button.danger:hover { background: #b91c1c; }
 .toolbar button:disabled { opacity: 0.5; cursor: not-allowed; }
 .toolbar .spacer { flex: 1; }
-.toolbar .page-info { font-size: 13px; color: #666; }
 
 /* Canvas area */
 .canvas-wrap { flex: 1; overflow: auto; background: #e5e5e5; position: relative; display: flex; align-items: flex-start; justify-content: center; padding: 16px; }
@@ -77,10 +76,7 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; b
   <div class="main">
     <div class="toolbar">
       <label for="fileInput">Open Files</label>
-      <input type="file" id="fileInput" accept="image/*,.pdf" multiple hidden>
-      <button id="btnPrev" disabled>&laquo; Prev</button>
-      <span class="page-info" id="pageInfo"></span>
-      <button id="btnNext" disabled>Next &raquo;</button>
+      <input type="file" id="fileInput" accept="image/*" multiple hidden>
       <div class="spacer"></div>
       <button id="btnClearSel">Clear Selections</button>
       <button id="btnOcr" class="primary" disabled>OCR Selected</button>
@@ -89,7 +85,7 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; b
     <div class="progress-bar"><div class="fill" id="progressFill"></div></div>
     <div class="canvas-wrap" id="canvasWrap">
       <div class="drop-zone" id="dropZone"><span>Drop files here</span></div>
-      <div class="empty-state" id="emptyState">Drop or open images / PDFs to start</div>
+      <div class="empty-state" id="emptyState">Drop or open images to start</div>
       <canvas id="canvas" style="display:none;"></canvas>
     </div>
   </div>
@@ -110,7 +106,7 @@ const canvas = $("#canvas");
 const ctx = canvas.getContext("2d");
 
 // State
-let files = [];           // [{file, name, type, isPdf, pages, currentPage}]
+let files = [];           // [{file, name, type}]
 let activeIndex = -1;
 let currentImg = null;     // Image element for current display
 let imgNatW = 0, imgNatH = 0;
@@ -145,27 +141,11 @@ document.body.addEventListener("drop", (e) => {
 
 function addFiles(newFiles) {
   for (const f of newFiles) {
-    const isPdf = f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf");
-    files.push({ file: f, name: f.name, type: f.type, isPdf, pages: 1, currentPage: 0 });
+    files.push({ file: f, name: f.name, type: f.type });
   }
   renderFileList();
   if (activeIndex < 0 && files.length > 0) selectFile(0);
   updateButtons();
-
-  // Get PDF page counts
-  for (let i = 0; i < files.length; i++) {
-    if (files[i].isPdf && files[i].pages === 1) fetchPdfInfo(i);
-  }
-}
-
-async function fetchPdfInfo(idx) {
-  const fd = new FormData();
-  fd.append("file", files[idx].file);
-  try {
-    const res = await fetch("/pdf-info", { method: "POST", body: fd });
-    const data = await res.json();
-    if (data.pages) { files[idx].pages = data.pages; renderFileList(); updatePageControls(); }
-  } catch (e) { /* ignore */ }
 }
 
 function renderFileList() {
@@ -185,27 +165,14 @@ function selectFile(idx) {
   activeIndex = idx;
   renderFileList();
   loadPreview();
-  updatePageControls();
 }
 
 // --- Preview loading ---
 
-async function loadPreview() {
+function loadPreview() {
   if (activeIndex < 0) return;
   const f = files[activeIndex];
-
-  if (f.isPdf) {
-    const fd = new FormData();
-    fd.append("file", f.file);
-    fd.append("page", f.currentPage);
-    try {
-      const res = await fetch("/preview", { method: "POST", body: fd });
-      const blob = await res.blob();
-      displayImage(URL.createObjectURL(blob));
-    } catch (e) { console.error(e); }
-  } else {
-    displayImage(URL.createObjectURL(f.file));
-  }
+  displayImage(URL.createObjectURL(f.file));
 }
 
 function displayImage(src) {
@@ -322,33 +289,6 @@ function renderSelectionList() {
   });
 }
 
-// --- Page controls ---
-
-$("#btnPrev").addEventListener("click", () => {
-  if (activeIndex < 0) return;
-  const f = files[activeIndex];
-  if (f.currentPage > 0) { f.currentPage--; loadPreview(); updatePageControls(); }
-});
-
-$("#btnNext").addEventListener("click", () => {
-  if (activeIndex < 0) return;
-  const f = files[activeIndex];
-  if (f.currentPage < f.pages - 1) { f.currentPage++; loadPreview(); updatePageControls(); }
-});
-
-function updatePageControls() {
-  if (activeIndex < 0 || !files[activeIndex].isPdf) {
-    $("#pageInfo").textContent = "";
-    $("#btnPrev").disabled = true;
-    $("#btnNext").disabled = true;
-    return;
-  }
-  const f = files[activeIndex];
-  $("#pageInfo").textContent = `Page ${f.currentPage + 1} / ${f.pages}`;
-  $("#btnPrev").disabled = f.currentPage <= 0;
-  $("#btnNext").disabled = f.currentPage >= f.pages - 1;
-}
-
 // --- Button state ---
 
 function updateButtons() {
@@ -377,7 +317,6 @@ $("#btnClearFiles").addEventListener("click", () => {
   canvas.style.display = "none";
   $("#emptyState").style.display = "";
   updateButtons();
-  updatePageControls();
 });
 
 // --- OCR single file ---
@@ -390,7 +329,7 @@ $("#btnOcr").addEventListener("click", async () => {
   btn.textContent = "Processing...";
 
   try {
-    const results = await doOcr(f.file, f.currentPage, selections);
+    const results = await doOcr(f.file, selections);
     showSingleResults(f.name, results);
   } catch (e) {
     showError(e.message);
@@ -400,22 +339,11 @@ $("#btnOcr").addEventListener("click", async () => {
   }
 });
 
-async function doOcr(file, page, regions) {
+async function doOcr(file, regions) {
   const fd = new FormData();
   fd.append("file", file);
-  fd.append("page", page);
   if (regions.length > 0) {
-    // Scale regions: selections are in preview image coords for PDFs
-    // For PDFs, preview is 150 DPI, OCR is 300 DPI -> scale by 2
-    // For images, no scaling needed (original coords)
-    const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
-    const scaledRegions = regions.map(r => {
-      if (isPdf) {
-        return { x: r.x * 2, y: r.y * 2, w: r.w * 2, h: r.h * 2 };
-      }
-      return r;
-    });
-    fd.append("regions", JSON.stringify(scaledRegions));
+    fd.append("regions", JSON.stringify(regions));
   }
   const res = await fetch("/ocr", { method: "POST", body: fd });
   const text = await res.text();
@@ -443,7 +371,7 @@ $("#btnBatch").addEventListener("click", async () => {
     progress.style.width = `${((i) / files.length) * 100}%`;
     const f = files[i];
     try {
-      const results = await doOcr(f.file, f.currentPage, selections);
+      const results = await doOcr(f.file, selections);
       allResults.push({ name: f.name, results });
     } catch (e) {
       allResults.push({ name: f.name, results: [], error: e.message });
